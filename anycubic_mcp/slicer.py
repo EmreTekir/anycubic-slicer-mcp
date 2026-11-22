@@ -554,6 +554,113 @@ def mark_changed_settings(project: Path, placed: dict[str, str], filament_count:
     _rewrite_zip(project, project, edit)
 
 
+def preset_configs(store: PresetStore, printer: str, process: str,
+                   filaments: list[str]) -> tuple[dict[str, dict], list[dict]]:
+    """Resolved machine/process/filament configs, made loadable together by the CLI."""
+    system_printer = store.system_root_name("machine", printer)
+    configs = {"machine": store.resolve("machine", printer),
+               "process": store.resolve("process", process),
+               "filament": None}
+    # The CLI matches process/filament compatible_printers against the
+    # machine's system parent, read from the machine's "inherits".
+    if configs["machine"]["name"] != system_printer:
+        configs["machine"]["inherits"] = system_printer
+    compat = sorted({system_printer, printer})
+    configs["process"]["compatible_printers"] = compat
+    configs["process"]["compatible_printers_condition"] = ""
+    filament_cfgs = []
+    for f in filaments:
+        cfg = store.resolve("filament", f)
+        cfg["compatible_printers"] = compat
+        cfg["compatible_printers_condition"] = ""
+        cfg["compatible_prints"] = []
+        cfg["compatible_prints_condition"] = ""
+        filament_cfgs.append(cfg)
+    configs["filament"] = filament_cfgs[0]
+    return configs, filament_cfgs
+
+
+def write_settings(work: Path, configs: dict[str, dict], filament_cfgs: list[dict]) -> list[str]:
+    (work / "machine.json").write_text(json.dumps(configs["machine"], indent=1), encoding="utf-8")
+    (work / "process.json").write_text(json.dumps(configs["process"], indent=1), encoding="utf-8")
+    fil_files = []
+    for i, cfg in enumerate(filament_cfgs):
+        name = f"filament_{i}.json"
+        (work / name).write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        fil_files.append(name)
+    return ["--load-settings", "machine.json;process.json", "--load-filaments", ";".join(fil_files)]
+
+
+# Preset identity and bookkeeping; never a setting the GUI should take from the project.
+IDENTITY_KEYS = {
+    "different_settings_to_system", "inherits", "name", "from", "version", "setting_id", "filament_settings_id",
+    "print_settings_id", "printer_settings_id", "compatible_printers", "compatible_printers_condition",
+    "compatible_prints", "compatible_prints_condition", "filament_colour", "filament_colour_info",
+}
+
+
+def changed_keys(project: dict, baseline: dict, configs: dict[str, dict]) -> dict[str, str]:
+    """Settings whose project value differs from what the named presets give, with the config that
+    owns each one. Keys no preset lists (ironing_inset) count as process settings."""
+    placed = {}
+    for key, value in project.items():
+        if key in IDENTITY_KEYS or key not in baseline or value == baseline[key]:
+            continue
+        placed[key] = next((k for k in ("process", "filament", "machine") if key in configs[k]), _owner_by_name(key))
+    return placed
+
+
+def _owner_by_name(key: str) -> str:
+    if key.startswith(("machine_", "printer_")):
+        return "machine"
+    return "filament" if key.startswith("filament_") else "process"
+
+
+def _project_config(path: Path) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        return json.loads(archive.read("Metadata/project_settings.config").decode("utf-8-sig"))
+
+
+def mark_project_changes(project: Path, store: PresetStore, work: Path, timeout: int) -> list[str]:
+    """A 3MF sliced with its own settings may carry edits that its different_settings_to_system does
+    not list, and the GUI would drop them. Compare with a project the same presets produce on their
+    own, and list every key that differs."""
+    cfg = _project_config(project)
+    fils = cfg.get("filament_settings_id")
+    fils = fils if isinstance(fils, list) else [fils]
+    try:
+        printer = store.get("machine", cfg["printer_settings_id"]).name
+        configs, filament_cfgs = preset_configs(store, printer, store.get("process", cfg["print_settings_id"],
+                                                printer).name, [store.get("filament", f, printer).name for f in fils])
+    except (KeyError, LookupError, ValueError) as exc:
+        return [f"Could not check which settings the project changes ({exc}); the GUI may show preset "
+                f"values for settings edited inside the 3MF"]
+    base = work / "baseline"
+    (base / "out").mkdir(parents=True)  # --export-3mf without --slice needs the folder to exist
+    cube = base / "cube.stl"
+    cube.write_text(_CUBE_STL, encoding="ascii")
+    code, log = run_cli(["--outputdir", "out", *write_settings(base, configs, filament_cfgs),
+                         "--export-3mf", "base.3mf", "cube.stl"], cwd=base, timeout=timeout)
+    if code != 0 or not (base / "out" / "base.3mf").exists():
+        return ["Could not check which settings the project changes (baseline export failed); the GUI may "
+                "show preset values for settings edited inside the 3MF"]
+    placed = changed_keys(cfg, _project_config(base / "out" / "base.3mf"), configs)
+    mark_changed_settings(project, placed, len(fils))
+    return []
+
+
+def _cube_stl(size: float = 10.0) -> str:
+    v = [(x, y, z) for x in (0, size) for y in (0, size) for z in (0, size)]
+    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+             (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    body = "".join("facet normal 0 0 0\nouter loop\n" + "".join(f"vertex {p[0]} {p[1]} {p[2]}\n"
+                   for p in (v[a], v[b], v[c])) + "endloop\nendfacet\n" for a, b, c in faces)
+    return f"solid cube\n{body}endsolid cube\n"
+
+
+_CUBE_STL = _cube_stl()
+
+
 def strip_gcode(project: Path, editable: Path) -> None:
     """A copy without the sliced G-code, which the GUI opens as an editable project
     instead of a G-code preview."""
@@ -677,26 +784,7 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
             if not store.is_compatible(kind, name, printer):
                 warnings.append(f"{kind} '{name}' is not made for '{printer}'; used anyway")
 
-        system_printer = store.system_root_name("machine", printer)
-        configs = {"machine": store.resolve("machine", printer),
-                   "process": store.resolve("process", process),
-                   "filament": None}
-        # The CLI matches process/filament compatible_printers against the
-        # machine's system parent, read from the machine's "inherits".
-        if configs["machine"]["name"] != system_printer:
-            configs["machine"]["inherits"] = system_printer
-        compat = sorted({system_printer, printer})
-        configs["process"]["compatible_printers"] = compat
-        configs["process"]["compatible_printers_condition"] = ""
-        filament_cfgs = []
-        for f in filaments:
-            cfg = store.resolve("filament", f)
-            cfg["compatible_printers"] = compat
-            cfg["compatible_printers_condition"] = ""
-            cfg["compatible_prints"] = []
-            cfg["compatible_prints_condition"] = ""
-            filament_cfgs.append(cfg)
-        configs["filament"] = filament_cfgs[0]
+        configs, filament_cfgs = preset_configs(store, printer, process, filaments)
         placed = apply_overrides(configs, overrides, filament_cfgs[1:])
         warnings += temperature_warnings(store.resolve("filament", filaments[0]), overrides)
         if object_filaments and any(not 1 <= n <= len(filaments) for n in object_filaments):
@@ -705,14 +793,7 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
             raise ValueError("More filament_colours than filaments")
         warnings += set_colours(filament_cfgs, filament_colours or [])
 
-        (work / "machine.json").write_text(json.dumps(configs["machine"], indent=1), encoding="utf-8")
-        (work / "process.json").write_text(json.dumps(configs["process"], indent=1), encoding="utf-8")
-        fil_files = []
-        for i, cfg in enumerate(filament_cfgs):
-            name = f"filament_{i}.json"
-            (work / name).write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-            fil_files.append(name)
-        settings = ["--load-settings", "machine.json;process.json", "--load-filaments", ";".join(fil_files)]
+        settings = write_settings(work, configs, filament_cfgs)
         args += settings
         resolved = {"printer": printer, "process": process, "filaments": filaments}
 
@@ -761,7 +842,9 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
     project = out / f"{stem}.gcode.3mf"
     result = {"ok": True, "elapsed_s": elapsed, **resolved, "plates": plates}
     if project.exists():
-        if not use_project_settings:
+        if use_project_settings:
+            warnings += mark_project_changes(project, store, work, timeout)
+        else:
             mark_changed_settings(project, placed, len(filaments))
         editable = work / f"{stem}_project.3mf"
         strip_gcode(project, editable)

@@ -98,7 +98,8 @@ Pass the colours of the loaded spools so the printer maps each filament to the r
 Each slice writes three files: `<name>.gcode`, `<name>.gcode.3mf` (G-code inside, for sending to the
 printer; the GUI shows it as a G-code preview) and `<name>_project.3mf` (no G-code, opens in the GUI as
 a project you can still edit). Overridden settings are recorded so the GUI keeps them instead of
-falling back to the preset values.
+falling back to the preset values. With `use_project_settings`, settings edited inside the 3MF are found by
+comparing it with what its named presets give, and recorded the same way.
 
 Notes:
 - Filament names can be given naturally: with a printer selected, `"Anycubic PLA"` means

@@ -321,6 +321,19 @@ def test_set_colours():
     assert not slicer.set_colours(single, []) and single[0]["filament_colour"] == ["#00AA00"]
 
 
+def test_changed_keys_against_presets():
+    configs = {"process": {"ironing_flow": "10%"}, "filament": {"nozzle_temperature": ["210"]}, "machine": {}}
+    project = {"ironing_flow": "30%", "ironing_inset": "0.2", "nozzle_temperature": ["215"], "wall_loops": "3",
+               "print_settings_id": "mine", "different_settings_to_system": ["", "", ""], "only_here": "1",
+               "machine_max_junction_deviation": "0.02"}
+    baseline = {"ironing_flow": "10%", "ironing_inset": "0", "nozzle_temperature": ["210"], "wall_loops": "3",
+                "print_settings_id": "0.16mm Standard", "different_settings_to_system": ["", "", ""],
+                "machine_max_junction_deviation": "0.01"}
+    assert slicer.changed_keys(project, baseline, configs) == {
+        "ironing_flow": "process", "ironing_inset": "process", "nozzle_temperature": "filament",
+        "machine_max_junction_deviation": "machine"}
+
+
 def test_project_marking_and_editable_copy(tmp_path):
     project = make_3mf(tmp_path, "p.gcode.3mf", {
         "Metadata/project_settings.config": json.dumps({
