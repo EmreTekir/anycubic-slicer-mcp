@@ -769,6 +769,7 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
         local.append(src.name)
 
     args = ["--slice", str(plate), "--outputdir", "out"]
+    settings: list[str] = []
     resolved: dict = {}
     placed: dict = {}
     warnings: list[str] = []
@@ -794,7 +795,6 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
         warnings += set_colours(filament_cfgs, filament_colours or [])
 
         settings = write_settings(work, configs, filament_cfgs)
-        args += settings
         resolved = {"printer": printer, "process": process, "filaments": filaments}
 
     stem = _output_stem(output_name, sources)
@@ -810,11 +810,13 @@ def _slice_in(work: Path, store: PresetStore, sources: list[Path], printer, proc
     try:
         if object_filaments:
             # The CLI has no per-object filament option: lay the plate out into a project first,
-            # set each object's extruder in it, then slice that project with the same settings.
+            # set each object's extruder in it, then slice that project. The staged project already
+            # carries our merged settings; loading them again onto a 3MF makes the CLI force
+            # enable_prime_tower to 0, so the final slice must not pass --load-settings/--load-filaments.
             staged = _stage_objects(work, settings, layout, local, object_filaments, timeout)
             args += ["--export-3mf", f"{stem}.gcode.3mf", "--arrange", "0", "--orient", "0", staged]
         else:
-            args += ["--export-3mf", f"{stem}.gcode.3mf", *layout, *local]
+            args += [*settings, "--export-3mf", f"{stem}.gcode.3mf", *layout, *local]
         code, log = run_cli(args, cwd=work, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Slicing took longer than {timeout}s; raise timeout_s if the model is large") from exc

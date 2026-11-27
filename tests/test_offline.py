@@ -360,6 +360,53 @@ def test_project_marking_and_editable_copy(tmp_path):
     assert b"plate_1.gcode" not in rels and "3D/3dmodel.model" in names
 
 
+def test_object_filaments_final_slice_does_not_reload_settings(tmp_path, monkeypatch):
+    """The CLI forces enable_prime_tower=0 when settings are loaded onto a 3MF, so only the stage
+    export gets --load-settings/--load-filaments."""
+    class Named:
+        name = "x"
+
+    class Store:
+        def get(self, kind, name, printer=None):
+            return Named()
+
+        def is_compatible(self, *args):
+            return True
+
+        def resolve(self, *args):
+            return {}
+
+    calls = []
+
+    def fake_cli(args, cwd, timeout=900):
+        calls.append(list(args))
+        if "--slice" in args:
+            (cwd / "out").mkdir()
+            (cwd / "out" / "plate_1.gcode").write_text("G1 X1")
+        else:
+            (cwd / "stage" / "stage.3mf").write_bytes(b"")
+        return 0, ""
+
+    monkeypatch.setattr(slicer, "run_cli", fake_cli)
+    monkeypatch.setattr(slicer, "preset_configs", lambda *a: ({}, [{}, {}]))
+    monkeypatch.setattr(slicer, "temperature_warnings", lambda *a: [])
+    monkeypatch.setattr(slicer, "set_colours", lambda *a: [])
+    monkeypatch.setattr(slicer, "gcode_stats", lambda g: {})
+    monkeypatch.setattr(slicer, "write_settings", lambda *a: ["--load-settings", "m.json;p.json",
+                                                              "--load-filaments", "f0.json;f1.json"])
+    monkeypatch.setattr(slicer, "_rewrite_zip", lambda src, dst, fn: dst.write_bytes(b""))
+    work, dest = tmp_path / "work", tmp_path / "dest"
+    work.mkdir()
+    model = tmp_path / "a.stl"
+    model.write_bytes(b"x")
+    slicer._slice_in(work, Store(), [model], "p", "q", ["f", "f"], {}, dest, None, 1, True, False, 1, None,
+                     None, False, 60, object_filaments=[1, 2])
+    stage, final = calls
+    assert "--load-settings" in stage and "--load-filaments" in stage and "--export-3mf" in stage
+    assert "--slice" in final and "staged.3mf" in final
+    assert "--load-settings" not in final and "--load-filaments" not in final
+
+
 # ---- transforms --------------------------------------------------------------
 def binary_stl(path: Path, tris: list[tuple]) -> None:
     with path.open("wb") as fh:
