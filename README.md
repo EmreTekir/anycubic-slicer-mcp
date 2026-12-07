@@ -3,7 +3,7 @@
 [![tests](https://github.com/EmreTekir/anycubic-slicer-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/EmreTekir/anycubic-slicer-mcp/actions/workflows/tests.yml)
 [![M8ven Score](https://m8ven.ai/badge/mcp/emretekir/anycubic-slicer-mcp)](https://m8ven.ai/mcp/emretekir/anycubic-slicer-mcp?s=readme)
 
-An [MCP](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Claude Desktop, Cursor, …)
+An [MCP](https://modelcontextprotocol.io) server that lets AI agents (Claude Code, Claude Desktop, Antigravity, Cursor, …)
 use **Anycubic Slicer Next** without its GUI: list presets, slice models, read print time and filament
 estimates, and look at a rendered preview of the toolpaths.
 
@@ -41,6 +41,15 @@ Register it with Claude Code (for all your projects):
 ```powershell
 claude mcp add --scope user anycubic-slicer -- "$PWD\.venv\Scripts\anycubic-slicer-mcp.exe"
 ```
+
+Register it with the Antigravity CLI (written to `~/.gemini/antigravity/mcp_config.json`):
+
+```powershell
+agy mcp add anycubic-slicer "$PWD\.venv\Scripts\anycubic-slicer-mcp.exe"
+```
+
+Headless `agy -p` runs cannot ask for tool permission; allow the server in `settings.json`
+(`"permissions": {"allow": ["mcp(anycubic-slicer)"]}`) or pass the same JSON with `--settings`.
 
 Or in any MCP client config:
 
