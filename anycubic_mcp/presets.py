@@ -11,13 +11,74 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 KINDS = ("machine", "process", "filament")
 
-EXE = Path(os.environ.get("ANYCUBIC_SLICER_EXE", r"C:\Program Files\AnycubicSlicerNext\AnycubicSlicerNext.exe"))
-DATA = Path(os.environ.get("ANYCUBIC_SLICER_DATA", Path(os.environ.get("APPDATA", "")) / "AnycubicSlicerNext"))
+
+def _home() -> Path:
+    """The user's home directory, ignoring a sanitized-to-empty HOME.
+
+    Path.home() returns "/" on POSIX when HOME="" (some supervisors empty
+    variables instead of unsetting them), which would silently point the
+    data dir at /Library/...; fall back to the passwd entry instead.
+    """
+    if home := os.environ.get("HOME"):
+        return Path(home)
+    if os.name == "posix":
+        try:
+            import pwd
+        except ImportError:  # pragma: no cover - POSIX always ships pwd
+            pass
+        else:
+            try:
+                return Path(pwd.getpwuid(os.getuid()).pw_dir)
+            except (KeyError, OSError):
+                pass
+    return Path.home()
+
+
+def _default_exe() -> Path:
+    if sys.platform == "win32":
+        return Path(r"C:\Program Files\AnycubicSlicerNext\AnycubicSlicerNext.exe")
+    if sys.platform == "darwin":
+        return Path("/Applications/AnycubicSlicerNext.app/Contents/MacOS/AnycubicSlicerNext")
+    return Path(shutil.which("AnycubicSlicerNext") or "AnycubicSlicerNext")
+
+
+def _default_data() -> Path:
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", "")) / "AnycubicSlicerNext"
+    if sys.platform == "darwin":
+        return _home() / "Library" / "Application Support" / "AnycubicSlicerNext"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or _home() / ".config") / "AnycubicSlicerNext"
+
+
+EXE = Path(os.environ.get("ANYCUBIC_SLICER_EXE") or _default_exe())
+DATA = Path(os.environ.get("ANYCUBIC_SLICER_DATA") or _default_data())
+
+
+def _app_bundle(exe: Path) -> Path | None:
+    """The .app bundle holding exe (`<bundle>/Contents/MacOS/<exe>`), else None.
+
+    Name checks are case-insensitive (APFS is usually case-insensitive).
+    .parent traversal is safe for bare/relative paths, unlike .parents[i].
+    """
+    bundle = exe.parent.parent.parent
+    if (exe.parent.name.lower() == "macos" and exe.parent.parent.name.lower() == "contents"
+            and bundle.suffix.lower() == ".app"):
+        return bundle
+    return None
+
+
+def _fallback_profiles() -> Path:
+    """System presets shipped with the slicer, used when <data>/system is missing."""
+    if bundle := _app_bundle(EXE):
+        return bundle / "Contents" / "Resources" / "profiles"
+    return EXE.parent / "resources" / "profiles"
 
 
 @dataclass
@@ -62,7 +123,7 @@ class PresetStore:
         shadowed: dict[str, dict[str, Preset]] = {k: {} for k in KINDS}
         system_root = DATA / "system"
         if not system_root.is_dir():
-            system_root = EXE.parent / "resources" / "profiles"
+            system_root = _fallback_profiles()
         # Missing install: start empty so slicer_status can report it.
         vendor_dirs = sorted(p for p in system_root.iterdir() if p.is_dir()) if system_root.is_dir() else []
         for vendor_dir in vendor_dirs:

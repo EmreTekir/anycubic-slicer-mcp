@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -132,8 +133,12 @@ def test_apply_overrides_routes_and_syncs_variants():
 
 
 def test_keys_missing_from_presets(tmp_path, monkeypatch):
-    (tmp_path / "AnycubicSlicer.dll").write_bytes(b"x\0ironing_inset\0y\0ironing_flow_extra\0")
-    monkeypatch.setattr(slicer, "EXE", tmp_path / "slicer.exe")
+    # Both binaries carry the key: Windows scans the DLL, macOS/Linux the exe.
+    blob = b"x\0ironing_inset\0y\0ironing_flow_extra\0"
+    (tmp_path / "AnycubicSlicer.dll").write_bytes(blob)
+    exe = tmp_path / "slicer.exe"
+    exe.write_bytes(blob)
+    monkeypatch.setattr(slicer, "EXE", exe)
     slicer.slicer_knows.cache_clear()
     monkeypatch.setattr(slicer, "slicer_knows", slicer.slicer_knows.__wrapped__)
     configs = {"process": {}, "machine": {}, "filament": {}}
@@ -143,6 +148,7 @@ def test_keys_missing_from_presets(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="Unknown"):
             slicer.apply_overrides(configs, {bad: 1})
     (tmp_path / "AnycubicSlicer.dll").unlink()
+    exe.unlink()
     with pytest.raises(ValueError, match="Unknown"):
         slicer.apply_overrides({"process": {}, "machine": {}, "filament": {}}, {"ironing_inset": 1})
 
@@ -438,3 +444,88 @@ def test_transform_ascii_stl_and_obj(tmp_path):
     obj.write_text("v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n")
     slicer.transform_model(obj, tmp_path / "b.obj", 1, 180)
     assert (tmp_path / "b.obj").read_text().splitlines()[0] == "v 10.000000 10.000000 0.000000"
+
+
+# ---- macOS / cross-platform paths ---------------------------------------------
+def _as_windows(path: Path) -> str:
+    return PureWindowsPath(str(path)).as_posix()
+
+
+def _detached() -> dict:
+    return {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL, "close_fds": True}
+
+
+def test_platform_default_paths(monkeypatch):
+    monkeypatch.setattr(presets.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", r"C:\Users\me\AppData\Roaming")
+    assert _as_windows(presets._default_exe()) == "C:/Program Files/AnycubicSlicerNext/AnycubicSlicerNext.exe"
+    assert _as_windows(presets._default_data()) == "C:/Users/me/AppData/Roaming/AnycubicSlicerNext"
+    monkeypatch.setattr(presets.sys, "platform", "darwin")
+    assert presets._default_exe().as_posix() == "/Applications/AnycubicSlicerNext.app/Contents/MacOS/AnycubicSlicerNext"
+    assert presets._default_data() == presets._home() / "Library" / "Application Support" / "AnycubicSlicerNext"
+
+
+def test_fallback_profiles_paths(tmp_path, monkeypatch):
+    mac_exe = tmp_path / "AnycubicSlicerNext.app" / "Contents" / "MacOS" / "AnycubicSlicerNext"
+    monkeypatch.setattr(presets, "EXE", mac_exe)
+    assert presets._fallback_profiles() == (
+        tmp_path / "AnycubicSlicerNext.app" / "Contents" / "Resources" / "profiles")
+    win_exe = tmp_path / "AnycubicSlicerNext" / "AnycubicSlicerNext.exe"
+    monkeypatch.setattr(presets, "EXE", win_exe)
+    assert presets._fallback_profiles() == win_exe.parent / "resources" / "profiles"
+
+
+def test_binary_contains_chunk_boundaries(tmp_path):
+    needle = b"\0needle\0"
+    for offset in (0, 1, 7, 8, 15, 16, 23):
+        path = tmp_path / f"bin{offset}"
+        path.write_bytes(b"A" * offset + needle + b"B" * 24)
+        assert slicer._binary_contains(path, needle, chunk_size=8)
+    assert slicer._binary_contains(path, b"B", chunk_size=8)
+    assert not slicer._binary_contains(path, b"Z", chunk_size=8)
+    assert not slicer._binary_contains(tmp_path / "missing", needle, chunk_size=8)
+
+
+def test_slicer_knows_reads_the_executable_when_there_is_no_dll(tmp_path, monkeypatch):
+    exe = tmp_path / "AnycubicSlicerNext"
+    exe.write_bytes(b"\0" * 64 + b"\0ironing_inset\0" + b"\0bad key\0" + b"\0" * 64)
+    monkeypatch.setattr(slicer, "EXE", exe)
+    monkeypatch.setattr(slicer.sys, "platform", "darwin")
+    slicer.slicer_knows.cache_clear()
+    try:
+        assert slicer.slicer_knows("ironing_inset")
+        # The needle is in the fixture, so only the key-format guard can reject it.
+        assert not slicer.slicer_knows("bad key")
+        assert not slicer.slicer_knows("no_such_setting")
+    finally:
+        slicer.slicer_knows.cache_clear()
+
+
+def _open_case(tmp_path, monkeypatch, exe: Path, platform: str, open_present: bool):
+    model = tmp_path / "cube.stl"
+    model.write_bytes(b"x")
+    calls = []
+    monkeypatch.setattr(server, "EXE", exe)
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/bin/open" if open_present else None)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    server.open_in_slicer.__wrapped__(str(model))
+    return calls, model
+
+
+def test_open_in_slicer_uses_launch_services_on_macos(tmp_path, monkeypatch):
+    app = tmp_path / "AnycubicSlicerNext.app"
+    exe = app / "Contents" / "MacOS" / "AnycubicSlicerNext"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    calls, model = _open_case(tmp_path, monkeypatch, exe, "darwin", True)
+    assert calls == [(["open", "-a", str(app), str(model)], _detached())]
+
+
+def test_open_in_slicer_falls_back_without_a_bundle(tmp_path, monkeypatch):
+    exe = tmp_path / "bin" / "AnycubicSlicerNext"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    calls, model = _open_case(tmp_path, monkeypatch, exe, "darwin", True)
+    assert calls == [([str(exe), str(model)], _detached())]

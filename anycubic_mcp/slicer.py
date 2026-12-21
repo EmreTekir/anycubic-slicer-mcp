@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -114,16 +115,35 @@ def check_setting_keys(keys) -> None:
                              f"in the server environment to allow editing it")
 
 
+def _binary_contains(path: Path, needle: bytes, chunk_size: int = 4 * 1024 * 1024) -> bool:
+    """Stream a large binary looking for needle."""
+    if not needle:
+        raise ValueError("needle must not be empty")
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive")
+    try:
+        with path.open("rb") as fh:
+            tail = b""
+            while chunk := fh.read(chunk_size):
+                buf = tail + chunk
+                if needle in buf:
+                    return True
+                tail = buf[-(len(needle) - 1):] if len(needle) > 1 else b""
+    except OSError:
+        return False
+    return False
+
+
 @lru_cache(maxsize=256)
 def slicer_knows(key: str) -> bool:
     """Valid settings can be missing from every preset file (ironing_inset), so a key the presets
-    don't list is checked against the setting names compiled into the slicer."""
+    don't list is checked against the setting names compiled into the slicer (the DLL next to the
+    exe on Windows, the executable itself on macOS/Linux)."""
     if not SETTING_KEY.fullmatch(key):
         return False
-    try:
-        return b"\0" + key.encode() + b"\0" in (EXE.parent / "AnycubicSlicer.dll").read_bytes()
-    except OSError:
-        return False
+    needle = b"\0" + key.encode() + b"\0"
+    binary = EXE.parent / "AnycubicSlicer.dll" if sys.platform == "win32" else EXE
+    return _binary_contains(binary, needle)
 
 
 def _decode(data: bytes) -> str:
