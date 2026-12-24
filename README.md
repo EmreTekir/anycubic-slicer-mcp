@@ -19,13 +19,14 @@ Agent:  slice_model → 20m 53s, 3.56 g PLA, 100 layers, first layer 24s
 
 ## Requirements
 
-- Windows (the slicer's headless CLI and preset folders are used as installed by Anycubic)
+- Windows or macOS (the slicer's headless CLI and preset folders are used as installed by Anycubic)
 - [Anycubic Slicer Next](https://wiki.anycubic.com/en/software-and-app/new-page-anycubic-slicer-beta(orca-version)) installed and opened at least once
 - Python 3.10+
 
 Tested with Anycubic Slicer Next 2.0.0.3 on Kobra S1, S1 Max, Kobra 3 / 3 Max, Kobra 4, Kobra X,
 Kobra 2 Neo / 2 Pro and Kobra 1 presets. Presets are read from the slicer itself, so other Anycubic
-printers should work too.
+printers should work too. On macOS 2.0.0.7 was tested with the Kobra S1 presets only. Other
+platforms fall back to `PATH` / `XDG_CONFIG_HOME` and are unsupported.
 
 ## Install
 
@@ -36,10 +37,18 @@ py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install .
 ```
 
+On macOS the same steps are `python3 -m venv .venv` and `.venv/bin/python -m pip install .`
+
 Register it with Claude Code (for all your projects):
 
 ```powershell
 claude mcp add --scope user anycubic-slicer -- "$PWD\.venv\Scripts\anycubic-slicer-mcp.exe"
+```
+
+On macOS:
+
+```bash
+claude mcp add --scope user anycubic-slicer -- "$PWD/.venv/bin/anycubic-slicer-mcp"
 ```
 
 Register it with the Antigravity CLI (written to `~/.gemini/antigravity/mcp_config.json`):
@@ -47,6 +56,8 @@ Register it with the Antigravity CLI (written to `~/.gemini/antigravity/mcp_conf
 ```powershell
 agy mcp add anycubic-slicer "$PWD\.venv\Scripts\anycubic-slicer-mcp.exe"
 ```
+
+On macOS use `.venv/bin/anycubic-slicer-mcp` instead of the `.exe` path.
 
 Headless `agy -p` runs cannot ask for tool permission; allow the server in `settings.json`
 (`"permissions": {"allow": ["mcp(anycubic-slicer)"]}`) or pass the same JSON with `--settings`.
@@ -70,8 +81,8 @@ With [uv](https://docs.astral.sh/uv/) you can skip the clone:
 
 | Variable | Default |
 |---|---|
-| `ANYCUBIC_SLICER_EXE` | `C:\Program Files\AnycubicSlicerNext\AnycubicSlicerNext.exe` |
-| `ANYCUBIC_SLICER_DATA` | `%APPDATA%\AnycubicSlicerNext` |
+| `ANYCUBIC_SLICER_EXE` | `C:\Program Files\AnycubicSlicerNext\AnycubicSlicerNext.exe` on Windows; `/Applications/AnycubicSlicerNext.app/Contents/MacOS/AnycubicSlicerNext` on macOS |
+| `ANYCUBIC_SLICER_DATA` | `%APPDATA%\AnycubicSlicerNext` on Windows; `~/Library/Application Support/AnycubicSlicerNext` on macOS |
 | `ANYCUBIC_MCP_ALLOW_GCODE_TEMPLATES` | unset; `1` allows editing raw G-code templates (see Safety) |
 | `ANYCUBIC_MCP_ALLOW_NETWORK_PATHS` | unset; `1` allows `\\server\share` paths (see Safety) |
 
@@ -120,7 +131,9 @@ Notes:
 
 ## How it works
 
-- Presets live as JSON under `%APPDATA%\AnycubicSlicerNext\system\Anycubic\…` and `user\<folder>\…`.
+- Presets live as JSON under the data dir (`%APPDATA%\AnycubicSlicerNext` on Windows,
+  `~/Library/Application Support/AnycubicSlicerNext` on macOS): `system\Anycubic\…` and
+  `user\<folder>\…`.
   Each may `inherits` a parent; the server merges the chain into the flat config the CLI expects.
   The active user folder and the GUI's selection come from `AnycubicSlicerNext.conf`.
 - The CLI checks `compatible_printers` against the printer's system parent, so flattened user printers
@@ -165,6 +178,13 @@ What it does **not** protect against:
 ```powershell
 .venv\Scripts\python.exe -m pip install -e .[test]
 .venv\Scripts\python.exe -m pytest
+```
+
+On macOS:
+
+```bash
+.venv/bin/python -m pip install -e '.[test]'
+.venv/bin/python -m pytest
 ```
 
 The tests need no slicer install. Changes that touch slicing should also be checked against a real

@@ -4,13 +4,15 @@ from __future__ import annotations
 import functools
 import json
 import re
+import shutil
 import subprocess
+import sys
 
 import anyio
 from mcp.server.fastmcp import FastMCP, Image
 
 from . import __version__, preview, slicer
-from .presets import DATA, EXE, KINDS, PresetStore
+from .presets import DATA, EXE, KINDS, PresetStore, _app_bundle
 
 mcp = FastMCP(
     "anycubic-slicer",
@@ -187,8 +189,14 @@ def open_in_slicer(path: str) -> str:
     slicer.check_project_scripts(target)
     if not EXE.is_file():
         raise FileNotFoundError(f"Anycubic Slicer Next not found at {EXE}; set ANYCUBIC_SLICER_EXE")
+    # On macOS go through LaunchServices so an already running GUI receives the file;
+    # elsewhere the executable takes the file directly.
+    cmd = [str(EXE), str(target)]
+    bundle = _app_bundle(EXE)
+    if sys.platform == "darwin" and bundle is not None and shutil.which("open"):
+        cmd = ["open", "-a", str(bundle), str(target)]
     # Detach from our stdio: the MCP protocol runs over stdout.
-    subprocess.Popen([str(EXE), str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True)
     return f"Opened {target.name} in Anycubic Slicer Next"
 
