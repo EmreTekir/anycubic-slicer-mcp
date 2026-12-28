@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "EmreTekir" }]
 requires-python = ">=3.10"
 dependencies = [
-    "mcp>=1.30,<2",
+    "mcp>=1.30,<3",
     "pillow>=10",
 ]
 keywords = ["mcp", "anycubic", "slicer", "3d-printing", "gcode", "claude"]

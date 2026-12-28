@@ -7,24 +7,34 @@ import re
 import subprocess
 
 import anyio
-from mcp.server.fastmcp import FastMCP, Image
+try:
+    # mcp >= 2.0
+    from mcp.server.mcpserver import Image, MCPServer as _MCPServer
+    _MCP_V2 = True
+except ImportError:
+    # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _MCPServer, Image
+    _MCP_V2 = False
 
 from . import __version__, preview, slicer
 from .presets import DATA, EXE, KINDS, PresetStore
 
-mcp = FastMCP(
-    "anycubic-slicer",
-    instructions=(
-        "Headless Anycubic Slicer Next. Typical flow: slicer_status -> list_presets "
-        "(process/filament filtered by printer) -> slice_model -> preview_gcode to check the result. "
-        "Omitted printer/process/filament fall back to what is selected in the GUI. "
-        "Use get_preset with a search term to discover setting keys before passing overrides "
-        "(e.g. sparse_infill_density='20%', enable_support=true, support_type='tree(auto)', "
-        "brim_type='outer_only', wall_loops=3, layer_height=0.16, nozzle_temperature=215). "
-        "Read the 'warnings' in slice results: they flag overrides the slicer clamped or ignored."
-    ),
+_INSTRUCTIONS = (
+    "Headless Anycubic Slicer Next. Typical flow: slicer_status -> list_presets "
+    "(process/filament filtered by printer) -> slice_model -> preview_gcode to check the result. "
+    "Omitted printer/process/filament fall back to what is selected in the GUI. "
+    "Use get_preset with a search term to discover setting keys before passing overrides "
+    "(e.g. sparse_infill_density='20%', enable_support=true, support_type='tree(auto)', "
+    "brim_type='outer_only', wall_loops=3, layer_height=0.16, nozzle_temperature=215). "
+    "Read the 'warnings' in slice results: they flag overrides the slicer clamped or ignored."
 )
-mcp._mcp_server.version = __version__  # otherwise the mcp library's own version is reported
+mcp = (
+    _MCPServer("anycubic-slicer", instructions=_INSTRUCTIONS, version=__version__)
+    if _MCP_V2
+    else _MCPServer("anycubic-slicer", instructions=_INSTRUCTIONS)
+)
+if not _MCP_V2:
+    mcp._mcp_server.version = __version__  # otherwise the mcp library's own version is reported
 store = PresetStore()
 
 # Windows rejects these file names regardless of extension.
